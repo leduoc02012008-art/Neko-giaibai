@@ -6,8 +6,8 @@
     <!-- Visible floating bubble -->
     <TextView
         android:id="@+id/bubbleView"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
+        android:layout_width="54dp"
+        android:layout_height="54dp"
         android:gravity="center"
         android:text="AI"
         android:textColor="#FFFFFF"
@@ -21,13 +21,14 @@
     <LinearLayout
         android:id="@+id/panelView"
         android:layout_width="320dp"
-        android:layout_height="460dp"
+        android:layout_height="430dp"
         android:orientation="vertical"
         android:background="#FFFFFF"
         android:elevation="12dp"
         android:visibility="gone"
         android:padding="4dp">
 
+        <!-- Draggable header bar -->
         <LinearLayout
             android:id="@+id/headerBar"
             android:layout_width="match_parent"
@@ -35,13 +36,13 @@
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:background="#2563EB"
-            android:paddingHorizontal="8dp">
+            android:paddingHorizontal="6dp">
 
             <Button
-                android:id="@+id/btnGemini"
+                android:id="@+id/btnTabApi"
                 android:layout_width="wrap_content"
                 android:layout_height="32dp"
-                android:text="Gemini"
+                android:text="API"
                 android:textSize="11sp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
@@ -49,11 +50,11 @@
                 android:textColor="#FFFFFF" />
 
             <Button
-                android:id="@+id/btnChatGPT"
+                android:id="@+id/btnTabWeb"
                 android:layout_width="wrap_content"
                 android:layout_height="32dp"
-                android:layout_marginStart="6dp"
-                android:text="ChatGPT"
+                android:layout_marginStart="4dp"
+                android:text="Web"
                 android:textSize="11sp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
@@ -86,11 +87,187 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <WebView
-            android:id="@+id/webView"
+        <!-- API MODE PANEL -->
+        <LinearLayout
+            android:id="@+id/apiPanel"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:padding="8dp">
+
+            <!-- Quick action row -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginBottom="6dp">
+
+                <Button
+                    android:id="@+id/btnScanScreen"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="3dp"
+                    android:text="Quét ảnh"
+                    android:textSize="11sp"
+                    android:paddingHorizontal="6dp"
+                    android:backgroundTint="#059669"
+                    android:textColor="#FFFFFF" />
+
+                <Button
+                    android:id="@+id/btnPasteSolve"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="3dp"
+                    android:text="Dán &amp; Giải"
+                    android:textSize="11sp"
+                    android:paddingHorizontal="6dp"
+                    android:backgroundTint="#2563EB"
+                    android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <!-- Compact model & thinking chips -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginBottom="6dp">
+
+                <TextView
+                    android:id="@+id/chipModel"
+                    android:layout_width="0dp"
+                    android:layout_height="28dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="3dp"
+                    android:gravity="center"
+                    android:text="Model: Auto"
+                    android:textSize="11sp"
+                    android:textColor="#1E3A8A"
+                    android:background="#DBEAFE" />
+
+                <TextView
+                    android:id="@+id/chipThinking"
+                    android:layout_width="0dp"
+                    android:layout_height="28dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="3dp"
+                    android:gravity="center"
+                    android:text="Suy luận: Thấp"
+                    android:textSize="11sp"
+                    android:textColor="#1E3A8A"
+                    android:background="#DBEAFE" />
+            </LinearLayout>
+
+            <!-- Manual input + Solve -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginBottom="6dp">
+
+                <EditText
+                    android:id="@+id/etQuestion"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="Nhập hoặc dán câu hỏi..."
+                    android:textSize="12sp"
+                    android:maxLines="3"
+                    android:inputType="textMultiLine"
+                    android:background="#F1F5F9"
+                    android:padding="6dp" />
+
+                <Button
+                    android:id="@+id/btnSolveText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Giải"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Status pill -->
+            <TextView
+                android:id="@+id/tvOverlayStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textSize="11sp"
+                android:textColor="#334155"
+                android:background="#E2E8F0"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp"
+                android:visibility="gone"
+                android:layout_marginBottom="4dp" />
+
+            <!-- Scrollable answer output -->
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="#F8FAFC"
+                android:padding="8dp">
+
+                <TextView
+                    android:id="@+id/tvAnswer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Chạm 'Quét ảnh' hoặc 'Dán &amp; Giải' để xem đáp án."
+                    android:textSize="13sp"
+                    android:textColor="#0F172A"
+                    android:textIsSelectable="true" />
+            </ScrollView>
+
+        </LinearLayout>
+
+        <!-- WEB MODE PANEL -->
+        <LinearLayout
+            android:id="@+id/webPanel"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:orientation="horizontal"
+                android:background="#EFF6FF"
+                android:paddingHorizontal="6dp"
+                android:gravity="center_vertical">
+
+                <Button
+                    android:id="@+id/btnGeminiWeb"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="Gemini"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/btnChatGptWeb"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="6dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="ChatGPT"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <WebView
+                android:id="@+id/webView"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+        </LinearLayout>
 
     </LinearLayout>
 
