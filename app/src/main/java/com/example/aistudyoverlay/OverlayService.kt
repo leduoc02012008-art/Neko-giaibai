@@ -219,7 +219,7 @@ class OverlayService : Service() {
         val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, image.width, image.height)
         if (cropped != fullBitmap) fullBitmap.recycle()
 
-        val maxW = 960
+        val maxW = 1280
         val scaled = if (cropped.width > maxW) {
             val newH = (cropped.height.toFloat() * maxW / cropped.width).toInt()
             Bitmap.createScaledBitmap(cropped, maxW, newH, true).also {
@@ -230,7 +230,7 @@ class OverlayService : Service() {
         }
 
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 55, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
         scaled.recycle()
         return out.toByteArray()
     }
@@ -264,7 +264,7 @@ class OverlayService : Service() {
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
         val text = if (hasScan) "Nút AI sẵn sàng (Quét ảnh + Hỏi AI)" else "Nút AI sẵn sàng (Hỏi AI)"
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI Study Overlay v3.3")
+            .setContentTitle("AI Study Overlay v4.0")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_help)
             .setContentIntent(pendingIntent)

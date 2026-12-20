@@ -8,6 +8,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 data class GeminiConfig(
     val apiKey: String,
@@ -23,32 +24,41 @@ data class ApiResult(
 
 private data class RoutePlan(
     val models: List<String>,
-    val thinkingLevel: String,
+    val primaryThinking: String,
+    val fallbackThinking: String,
     val reason: String
 )
 
 object ApiClient {
 
-    private const val TEXT_PROMPT =
-        "Giải TẤT CẢ câu hỏi bên dưới (trắc nghiệm, Đúng/Sai, Việt/Anh). " +
-        "Đọc kỹ từ phủ định (không, chưa, ngoại trừ) để tránh bẫy. " +
-        "CHỈ ghi đáp án dạng 'Câu 1: B', KHÔNG giải thích, KHÔNG ** hay $."
+    // In-memory cooldown map: stops hammering rate-limited/429/503 models (fixes 30-60s hangs!)
+    private val modelCooldownUntil = ConcurrentHashMap<String, Long>()
 
-    private const val IMAGE_PROMPT =
-        "Đọc kỹ ảnh và giải TẤT CẢ câu hỏi đang hiện (trắc nghiệm, Đúng/Sai, Việt/Anh). " +
-        "Đọc kỹ từ phủ định (không, chưa, ngoại trừ) để tránh bẫy. " +
-        "CHỈ ghi đáp án dạng 'Câu 1: B', KHÔNG giải thích, KHÔNG ** hay $."
+    private const val ACCURACY_TEXT_PROMPT =
+        "Bạn là chuyên gia giải đề thi chính xác cao. Hãy tự suy luận và kiểm tra kỹ TỪNG câu hỏi, " +
+        "TỪNG đáp án A/B/C/D, từ phủ định (không, chưa, ngoại trừ, sai, NOT, EXCEPT, LEAST), " +
+        "và ngữ cảnh/công thức trước khi chốt. " +
+        "Đầu ra: CHỈ ghi đáp án cuối cùng dạng 'Câu 1: B' (mỗi câu 1 dòng, nếu là Đúng/Sai ghi từng ý a/b/c/d). " +
+        "KHÔNG giải thích, KHÔNG dùng ** hoặc $."
+
+    private const val ACCURACY_IMAGE_PROMPT =
+        "Bạn là chuyên gia đọc ảnh đề thi và giải chính xác cao. Hãy đọc kỹ từng chữ, dấu tiếng Việt, " +
+        "ký hiệu toán học, từng phương án A/B/C/D và từ phủ định (không, chưa, ngoại trừ, NOT, EXCEPT). " +
+        "Tự kiểm tra lại đáp án trước khi trả lời. " +
+        "Giải TẤT CẢ các câu hỏi đang hiển thị trong ảnh. " +
+        "Đầu ra: CHỈ ghi đáp án cuối cùng dạng 'Câu 1: B' (mỗi câu 1 dòng). " +
+        "KHÔNG giải thích, KHÔNG dùng ** hoặc $."
 
     private val trapKeywords = listOf(
         "không phải", "không đúng", "ngoại trừ", "chưa đúng", "phát biểu sai", "câu sai",
-        "except", "not true", "incorrect", "least likely", "false", "not ", "never"
+        "except", "not true", "incorrect", "least likely", "false", "not ", "never", "trừ "
     )
 
     private val hardKeywords = listOf(
         "tính ", "giá trị", "nghiệm", "phương trình", "đạo hàm", "tích phân", "xác suất",
         "mol", "phản ứng", "vận tốc", "gia tốc", "điện trở", "nhiễm sắc thể",
         "idiom", "synonym", "antonym", "closest in meaning", "opposite in meaning",
-        "calculate", "solve", "equation", "derivative", "integral"
+        "calculate", "solve", "equation", "derivative", "integral", "error", "underlined"
     )
 
     private val mathChars = Regex("[=^√∫∑π≤≥±×÷%]|\\d+\\s*[+\\-*/]\\s*\\d+")
@@ -61,11 +71,11 @@ object ApiClient {
         val plan = if (cfg.model == "auto") {
             chooseTextRoute(q)
         } else {
-            val fallback = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+            val rest = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
                 .filter { it != cfg.model }
-            RoutePlan(listOf(cfg.model) + fallback, cfg.thinkingLevel, "")
+            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, upgradeThinking(cfg.thinkingLevel), "")
         }
-        return callGemini(plan, "$TEXT_PROMPT\n$q", null, cfg.apiKey)
+        return callGemini(plan, "$ACCURACY_TEXT_PROMPT\n\n$q", null, cfg.apiKey)
     }
 
     fun askImage(jpegBytes: ByteArray, cfg: GeminiConfig): ApiResult {
@@ -74,11 +84,11 @@ object ApiClient {
         val plan = if (cfg.model == "auto") {
             chooseImageRoute(jpegBytes.size)
         } else {
-            val fallback = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+            val rest = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
                 .filter { it != cfg.model }
-            RoutePlan(listOf(cfg.model) + fallback, cfg.thinkingLevel, "")
+            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, upgradeThinking(cfg.thinkingLevel), "")
         }
-        return callGemini(plan, IMAGE_PROMPT, jpegBytes, cfg.apiKey)
+        return callGemini(plan, ACCURACY_IMAGE_PROMPT, jpegBytes, cfg.apiKey)
     }
 
     private fun chooseTextRoute(text: String): RoutePlan {
@@ -92,42 +102,56 @@ object ApiClient {
             hasTrap || hasHardTopic || hasMath || questionCount >= 3 -> {
                 RoutePlan(
                     models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
-                    thinkingLevel = if (hasMath || hasTrap) "MEDIUM" else "LOW",
+                    primaryThinking = "MEDIUM",
+                    fallbackThinking = "HIGH",
                     reason = if (hasTrap) "Bẫy" else if (hasMath) "Toán" else "Khó"
-                )
-            }
-            text.length >= 220 || questionCount == 2 -> {
-                RoutePlan(
-                    models = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
-                    thinkingLevel = "LOW",
-                    reason = "Vừa"
                 )
             }
             else -> {
                 RoutePlan(
-                    models = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"),
-                    thinkingLevel = "LOW",
-                    reason = "Nhanh"
+                    models = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
+                    primaryThinking = "LOW",
+                    fallbackThinking = "MEDIUM",
+                    reason = "Chuẩn"
                 )
             }
         }
     }
 
     private fun chooseImageRoute(jpegSizeBytes: Int): RoutePlan {
-        // Dense multi-question / diagram / small-font screenshots compress larger than simple single-question screens
-        return if (jpegSizeBytes >= 95_000) {
+        // Accuracy-first for screenshots: never start with 3.5L unless 3.6/3.8 are cooling down
+        return if (jpegSizeBytes >= 120_000) {
             RoutePlan(
                 models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
-                thinkingLevel = "LOW",
-                reason = "Ảnh dày"
+                primaryThinking = "MEDIUM",
+                fallbackThinking = "HIGH",
+                reason = "Ảnh kỹ"
             )
         } else {
             RoutePlan(
                 models = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
-                thinkingLevel = "LOW",
-                reason = "Ảnh gọn"
+                primaryThinking = "MEDIUM",
+                fallbackThinking = "HIGH",
+                reason = "Ảnh chuẩn"
             )
         }
+    }
+
+    private fun upgradeThinking(level: String): String {
+        return when (level) {
+            "MINIMAL" -> "MEDIUM"
+            "LOW" -> "MEDIUM"
+            else -> "HIGH"
+        }
+    }
+
+    private fun isCoolingDown(model: String): Boolean {
+        val until = modelCooldownUntil[model] ?: return false
+        return System.currentTimeMillis() < until
+    }
+
+    private fun setCooldown(model: String, seconds: Long) {
+        modelCooldownUntil[model] = System.currentTimeMillis() + seconds * 1000L
     }
 
     private fun callGemini(
@@ -136,8 +160,12 @@ object ApiClient {
         jpegBytes: ByteArray?,
         apiKey: String
     ): ApiResult {
+        val activeModels = plan.models.filterNot { isCoolingDown(it) }
+        val candidatesToTry = if (activeModels.isNotEmpty()) activeModels else plan.models
+        val skippedStrong = plan.models.firstOrNull() != candidatesToTry.firstOrNull()
+
         var lastErr = "Lỗi không xác định"
-        for (model in plan.models) {
+        for ((idx, model) in candidatesToTry.withIndex()) {
             try {
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
                 val parts = JSONArray().put(JSONObject().put("text", prompt))
@@ -153,24 +181,23 @@ object ApiClient {
                     )
                 }
 
-                val maxTokens = if (jpegBytes != null) {
-                    when (plan.thinkingLevel) {
-                        "HIGH" -> 2048
-                        "MEDIUM" -> 1024
-                        else -> 640
-                    }
-                } else {
-                    when (plan.thinkingLevel) {
-                        "HIGH" -> 1536
-                        "MEDIUM" -> 768
-                        else -> 384
-                    }
+                // Use stronger reasoning on fallback model (e.g., 3.5-flash-lite gets MEDIUM/HIGH so accuracy stays high)
+                val effectiveLevel = when {
+                    model == "gemini-3.5-flash-lite" && idx > 0 -> plan.fallbackThinking
+                    model == "gemini-3.5-flash-lite" && skippedStrong -> plan.fallbackThinking
+                    else -> plan.primaryThinking
+                }
+
+                val maxTokens = when (effectiveLevel) {
+                    "HIGH" -> 3072
+                    "MEDIUM" -> 2048
+                    else -> 1024
                 }
 
                 val levelForApi = when {
-                    model == "gemini-3.5-flash-lite" && plan.thinkingLevel == "MINIMAL" -> "MINIMAL"
-                    plan.thinkingLevel == "MINIMAL" -> "LOW"
-                    else -> plan.thinkingLevel
+                    model == "gemini-3.5-flash-lite" && effectiveLevel == "MINIMAL" -> "MINIMAL"
+                    effectiveLevel == "MINIMAL" -> "LOW"
+                    else -> effectiveLevel
                 }
 
                 val body = JSONObject()
@@ -205,10 +232,10 @@ object ApiClient {
                                     "gemini-3.8-flash" -> "3.8"
                                     else -> model.replace("gemini-", "")
                                 }
-                                val label = if (plan.reason.isNotEmpty()) {
-                                    "Auto→$shortName/${plan.reason}"
-                                } else {
-                                    shortName
+                                val label = when {
+                                    skippedStrong && model == "gemini-3.5-flash-lite" -> "3.5L•Hết 3.6/3.8"
+                                    plan.reason.isNotEmpty() -> "$shortName/${plan.reason}"
+                                    else -> shortName
                                 }
                                 return ApiResult(true, cleaned, label)
                             }
@@ -216,9 +243,14 @@ object ApiClient {
                     }
                     lastErr = "$model không trả về đáp án"
                 } else {
+                    if (code == 429) setCooldown(model, 90)
+                    else if (code == 404) setCooldown(model, 300)
+                    else if (code in 500..599) setCooldown(model, 30)
                     lastErr = "HTTP $code: ${extractErr(respText)}"
                 }
             } catch (e: Exception) {
+                // Network timeout -> short cooldown so next tap doesn't stall for 30-60s
+                setCooldown(model, 20)
                 lastErr = e.message ?: "Lỗi mạng"
             }
         }
@@ -228,8 +260,8 @@ object ApiClient {
     private fun postJson(urlStr: String, body: String): Pair<Int, String> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 8000
-            readTimeout = 18000
+            connectTimeout = 5000
+            readTimeout = 12000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
