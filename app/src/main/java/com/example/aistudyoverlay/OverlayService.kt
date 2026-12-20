@@ -264,7 +264,7 @@ class OverlayService : Service() {
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
         val text = if (hasScan) "Nút AI sẵn sàng (Quét ảnh + Hỏi AI)" else "Nút AI sẵn sàng (Hỏi AI)"
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI Study Overlay v4.0")
+            .setContentTitle("AI Study Overlay v5.0")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_help)
             .setContentIntent(pendingIntent)

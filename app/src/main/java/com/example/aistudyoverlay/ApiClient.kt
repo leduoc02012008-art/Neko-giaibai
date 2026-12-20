@@ -26,56 +26,83 @@ private data class RoutePlan(
     val models: List<String>,
     val primaryThinking: String,
     val fallbackThinking: String,
+    val maxTokens: Int,
+    val readTimeoutMs: Int,
     val reason: String
 )
 
 object ApiClient {
 
-    // In-memory cooldown map: stops hammering rate-limited/429/503 models (fixes 30-60s hangs!)
     private val modelCooldownUntil = ConcurrentHashMap<String, Long>()
 
-    private const val ACCURACY_TEXT_PROMPT =
-        "Bạn là chuyên gia giải đề thi chính xác cao. Hãy tự suy luận và kiểm tra kỹ TỪNG câu hỏi, " +
-        "TỪNG đáp án A/B/C/D, từ phủ định (không, chưa, ngoại trừ, sai, NOT, EXCEPT, LEAST), " +
-        "và ngữ cảnh/công thức trước khi chốt. " +
-        "Đầu ra: CHỈ ghi đáp án cuối cùng dạng 'Câu 1: B' (mỗi câu 1 dòng, nếu là Đúng/Sai ghi từng ý a/b/c/d). " +
-        "KHÔNG giải thích, KHÔNG dùng ** hoặc $."
+    private const val QUIZ_PROMPT =
+        "Bạn là trợ lý giải đề thi tiếng Anh/các môn nhanh và chính xác. " +
+        "Kiểm tra kỹ từ phủ định (không, chưa, ngoại trừ, NOT, EXCEPT) và ngữ pháp/từ vựng. " +
+        "Nếu là câu trắc nghiệm hoặc Đúng/Sai: CHỈ ghi đáp án dạng 'Câu 1: B' (không giải thích). " +
+        "Nếu là yêu cầu mở (viết văn, dịch, tóm tắt, cờ vua, hỏi đáp tự do): trả lời đúng trọng tâm, ngắn gọn, rõ ràng. " +
+        "Không dùng ** hoặc $."
 
-    private const val ACCURACY_IMAGE_PROMPT =
-        "Bạn là chuyên gia đọc ảnh đề thi và giải chính xác cao. Hãy đọc kỹ từng chữ, dấu tiếng Việt, " +
-        "ký hiệu toán học, từng phương án A/B/C/D và từ phủ định (không, chưa, ngoại trừ, NOT, EXCEPT). " +
-        "Tự kiểm tra lại đáp án trước khi trả lời. " +
-        "Giải TẤT CẢ các câu hỏi đang hiển thị trong ảnh. " +
-        "Đầu ra: CHỈ ghi đáp án cuối cùng dạng 'Câu 1: B' (mỗi câu 1 dòng). " +
-        "KHÔNG giải thích, KHÔNG dùng ** hoặc $."
+    private const val ESSAY_PROMPT =
+        "Bạn là trợ lý viết văn tiếng Việt/tiếng Anh mạch lạc, tự nhiên, đúng trọng tâm đề bài. " +
+        "Viết ngay nội dung hoàn chỉnh (bài văn, đoạn văn, nghị luận, thư/email hoặc phân tích theo đúng yêu cầu), " +
+        "không mở đầu rườm rà, không dùng ký tự ** hoặc $."
+
+    private const val CHESS_PROMPT =
+        "Bạn là trợ lý cờ vua. Phân tích thế cờ (từ ký hiệu/FEN hoặc ảnh bàn cờ), xác định bên tới lượt nếu có, " +
+        "gợi ý nước đi tốt nhất theo ký hiệu chuẩn (vd: Nf3, O-O, Qxd7#) và giải thích cực ngắn 1 dòng lý do. " +
+        "Không dùng ** hoặc $."
+
+    private const val IMAGE_UNIVERSAL_PROMPT =
+        "Đọc kỹ ảnh và xử lý nhanh, chính xác theo đúng loại nội dung:\n" +
+        "- Nếu là câu trắc nghiệm / Đúng-Sai / đề tiếng Anh: giải TẤT CẢ câu đang hiện, kiểm tra kỹ phủ định/bẫy, CHỈ ghi đáp án ngắn dạng 'Câu 1: B'.\n" +
+        "- Nếu là bàn cờ vua: gợi ý nước đi tốt nhất (ký hiệu chuẩn) + 1 dòng lý do ngắn.\n" +
+        "- Nếu là đề viết văn / tự luận / câu hỏi mở: trả lời đầy đủ, mạch lạc, đúng trọng tâm.\n" +
+        "Không dùng ký tự ** hoặc $."
+
+    private val essayKeywords = listOf(
+        "viết văn", "bài văn", "đoạn văn", "nghị luận", "cảm nhận", "phân tích tác phẩm",
+        "viết thư", "viết email", "tóm tắt", "dàn ý", "mở bài", "kết bài",
+        "write an essay", "write a paragraph", "essay", "letter", "email", "summarize"
+    )
+
+    private val chessKeywords = listOf(
+        "cờ vua", "chess", "nước đi", "chiếu hết", "checkmate", "trắng đi", "đen đi",
+        "tốt nhất", "bàn cờ", "fen:", "xe ", "tượng ", "mã ", "hậu "
+    )
 
     private val trapKeywords = listOf(
         "không phải", "không đúng", "ngoại trừ", "chưa đúng", "phát biểu sai", "câu sai",
         "except", "not true", "incorrect", "least likely", "false", "not ", "never", "trừ "
     )
 
-    private val hardKeywords = listOf(
-        "tính ", "giá trị", "nghiệm", "phương trình", "đạo hàm", "tích phân", "xác suất",
-        "mol", "phản ứng", "vận tốc", "gia tốc", "điện trở", "nhiễm sắc thể",
-        "idiom", "synonym", "antonym", "closest in meaning", "opposite in meaning",
-        "calculate", "solve", "equation", "derivative", "integral", "error", "underlined"
-    )
-
     private val mathChars = Regex("[=^√∫∑π≤≥±×÷%]|\\d+\\s*[+\\-*/]\\s*\\d+")
 
     fun askText(question: String, cfg: GeminiConfig): ApiResult {
         val q = question.trim()
-        if (q.isEmpty()) return ApiResult(false, "Chưa có câu hỏi để giải.", "")
+        if (q.isEmpty()) return ApiResult(false, "Chưa có nội dung để giải.", "")
         if (cfg.apiKey.isBlank()) return ApiResult(false, "Chưa nhập Gemini API Key. Mở app để dán key và bấm Lưu.", "")
 
+        val lower = q.lowercase()
+        val isEssay = essayKeywords.any { lower.contains(it) }
+        val isChess = chessKeywords.any { lower.contains(it) }
+
+        val prompt = when {
+            isEssay -> "$ESSAY_PROMPT\n\nĐề bài:\n$q"
+            isChess -> "$CHESS_PROMPT\n\nThế cờ / câu hỏi:\n$q"
+            else -> "$QUIZ_PROMPT\n\n$q"
+        }
+
         val plan = if (cfg.model == "auto") {
-            chooseTextRoute(q)
+            chooseTextRoute(q, isEssay, isChess)
         } else {
             val rest = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
                 .filter { it != cfg.model }
-            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, upgradeThinking(cfg.thinkingLevel), "")
+            val maxTok = if (isEssay) 2560 else 1024
+            val timeout = if (isEssay) 22000 else 14000
+            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, "MEDIUM", maxTok, timeout, "")
         }
-        return callGemini(plan, "$ACCURACY_TEXT_PROMPT\n\n$q", null, cfg.apiKey)
+
+        return callGemini(plan, prompt, null, cfg.apiKey)
     }
 
     fun askImage(jpegBytes: ByteArray, cfg: GeminiConfig): ApiResult {
@@ -86,62 +113,75 @@ object ApiClient {
         } else {
             val rest = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
                 .filter { it != cfg.model }
-            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, upgradeThinking(cfg.thinkingLevel), "")
+            RoutePlan(listOf(cfg.model) + rest, cfg.thinkingLevel, "MEDIUM", 1536, 16000, "")
         }
-        return callGemini(plan, ACCURACY_IMAGE_PROMPT, jpegBytes, cfg.apiKey)
+
+        return callGemini(plan, IMAGE_UNIVERSAL_PROMPT, jpegBytes, cfg.apiKey)
     }
 
-    private fun chooseTextRoute(text: String): RoutePlan {
+    private fun chooseTextRoute(text: String, isEssay: Boolean, isChess: Boolean): RoutePlan {
         val lower = text.lowercase()
         val hasTrap = trapKeywords.any { lower.contains(it) }
-        val hasHardTopic = hardKeywords.any { lower.contains(it) }
         val hasMath = mathChars.containsMatchIn(text)
-        val questionCount = Regex("(?i)(câu\\s*\\d+|question\\s*\\d+|\\b\\d+[.)]\\s)").findAll(text).count()
+        val qCount = Regex("(?i)(câu\\s*\\d+|question\\s*\\d+|\\b\\d+[.)]\\s)").findAll(text).count()
 
         return when {
-            hasTrap || hasHardTopic || hasMath || questionCount >= 3 -> {
-                RoutePlan(
-                    models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
-                    primaryThinking = "MEDIUM",
-                    fallbackThinking = "HIGH",
-                    reason = if (hasTrap) "Bẫy" else if (hasMath) "Toán" else "Khó"
-                )
-            }
-            else -> {
-                RoutePlan(
-                    models = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
-                    primaryThinking = "LOW",
-                    fallbackThinking = "MEDIUM",
-                    reason = "Chuẩn"
-                )
-            }
+            isChess -> RoutePlan(
+                models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+                primaryThinking = "MEDIUM",
+                fallbackThinking = "HIGH",
+                maxTokens = 768,
+                readTimeoutMs = 15000,
+                reason = "Cờ vua"
+            )
+            isEssay -> RoutePlan(
+                models = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
+                primaryThinking = "LOW",
+                fallbackThinking = "LOW",
+                maxTokens = 2560,
+                readTimeoutMs = 22000,
+                reason = "Viết văn"
+            )
+            hasTrap || hasMath || qCount >= 3 -> RoutePlan(
+                models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+                primaryThinking = "MEDIUM",
+                fallbackThinking = "HIGH",
+                maxTokens = 1024,
+                readTimeoutMs = 14000,
+                reason = if (hasTrap) "Bẫy" else if (hasMath) "Toán" else "Đề dài"
+            )
+            else -> RoutePlan(
+                // Fast & accurate default for English & quick quizzes
+                models = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
+                primaryThinking = "LOW",
+                fallbackThinking = "MEDIUM",
+                maxTokens = 640,
+                readTimeoutMs = 10000,
+                reason = "Nhanh"
+            )
         }
     }
 
     private fun chooseImageRoute(jpegSizeBytes: Int): RoutePlan {
-        // Accuracy-first for screenshots: never start with 3.5L unless 3.6/3.8 are cooling down
-        return if (jpegSizeBytes >= 120_000) {
+        // Dense screenshots (tables, chess boards, essays, multiple questions) use 3.8; standard screens use fast 3.6
+        return if (jpegSizeBytes >= 115_000) {
             RoutePlan(
                 models = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
-                primaryThinking = "MEDIUM",
-                fallbackThinking = "HIGH",
+                primaryThinking = "LOW",
+                fallbackThinking = "MEDIUM",
+                maxTokens = 1536,
+                readTimeoutMs = 16000,
                 reason = "Ảnh kỹ"
             )
         } else {
             RoutePlan(
-                models = listOf("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
-                primaryThinking = "MEDIUM",
-                fallbackThinking = "HIGH",
-                reason = "Ảnh chuẩn"
+                models = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"),
+                primaryThinking = "LOW",
+                fallbackThinking = "MEDIUM",
+                maxTokens = 1024,
+                readTimeoutMs = 12000,
+                reason = "Ảnh nhanh"
             )
-        }
-    }
-
-    private fun upgradeThinking(level: String): String {
-        return when (level) {
-            "MINIMAL" -> "MEDIUM"
-            "LOW" -> "MEDIUM"
-            else -> "HIGH"
         }
     }
 
@@ -160,8 +200,8 @@ object ApiClient {
         jpegBytes: ByteArray?,
         apiKey: String
     ): ApiResult {
-        val activeModels = plan.models.filterNot { isCoolingDown(it) }
-        val candidatesToTry = if (activeModels.isNotEmpty()) activeModels else plan.models
+        val active = plan.models.filterNot { isCoolingDown(it) }
+        val candidatesToTry = if (active.isNotEmpty()) active else plan.models
         val skippedStrong = plan.models.firstOrNull() != candidatesToTry.firstOrNull()
 
         var lastErr = "Lỗi không xác định"
@@ -181,17 +221,9 @@ object ApiClient {
                     )
                 }
 
-                // Use stronger reasoning on fallback model (e.g., 3.5-flash-lite gets MEDIUM/HIGH so accuracy stays high)
                 val effectiveLevel = when {
-                    model == "gemini-3.5-flash-lite" && idx > 0 -> plan.fallbackThinking
-                    model == "gemini-3.5-flash-lite" && skippedStrong -> plan.fallbackThinking
+                    model == "gemini-3.5-flash-lite" && (idx > 0 || skippedStrong) -> plan.fallbackThinking
                     else -> plan.primaryThinking
-                }
-
-                val maxTokens = when (effectiveLevel) {
-                    "HIGH" -> 3072
-                    "MEDIUM" -> 2048
-                    else -> 1024
                 }
 
                 val levelForApi = when {
@@ -205,11 +237,11 @@ object ApiClient {
                     .put(
                         "generationConfig",
                         JSONObject()
-                            .put("maxOutputTokens", maxTokens)
+                            .put("maxOutputTokens", plan.maxTokens)
                             .put("thinkingConfig", JSONObject().put("thinkingLevel", levelForApi))
                     )
 
-                val (code, respText) = postJson(url, body.toString())
+                val (code, respText) = postJson(url, body.toString(), plan.readTimeoutMs)
                 if (code in 200..299) {
                     val candidates = JSONObject(respText).optJSONArray("candidates")
                     if (candidates != null && candidates.length() > 0) {
@@ -241,7 +273,7 @@ object ApiClient {
                             }
                         }
                     }
-                    lastErr = "$model không trả về đáp án"
+                    lastErr = "$model không trả về nội dung"
                 } else {
                     if (code == 429) setCooldown(model, 90)
                     else if (code == 404) setCooldown(model, 300)
@@ -249,7 +281,6 @@ object ApiClient {
                     lastErr = "HTTP $code: ${extractErr(respText)}"
                 }
             } catch (e: Exception) {
-                // Network timeout -> short cooldown so next tap doesn't stall for 30-60s
                 setCooldown(model, 20)
                 lastErr = e.message ?: "Lỗi mạng"
             }
@@ -257,11 +288,11 @@ object ApiClient {
         return ApiResult(false, lastErr, "")
     }
 
-    private fun postJson(urlStr: String, body: String): Pair<Int, String> {
+    private fun postJson(urlStr: String, body: String, readTimeoutMs: Int): Pair<Int, String> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
-            readTimeout = 12000
+            readTimeout = readTimeoutMs
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
