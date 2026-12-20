@@ -28,11 +28,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerModel: Spinner
     private lateinit var spinnerThinking: Spinner
 
-    private val modelValues = listOf("auto", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
-    private val modelLabels = listOf("Auto (3.8 → 3.6 → 3.5L)", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+    private val modelValues = listOf("auto", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+    private val modelLabels = listOf("Auto nhanh (3.5L → 3.6 → 3.8)", "gemini-3.5-flash-lite (siêu nhanh)", "gemini-3.6-flash", "gemini-3.8-flash (kỹ nhất)")
 
-    private val thinkingValues = listOf("LOW", "MEDIUM", "HIGH")
-    private val thinkingLabels = listOf("Thấp (nhanh)", "Vừa", "Cao (kỹ)")
+    private val thinkingValues = listOf("MINIMAL", "LOW", "MEDIUM", "HIGH")
+    private val thinkingLabels = listOf("Siêu tốc (1–3s)", "Thấp (2–5s)", "Vừa", "Cao (chậm hơn)")
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -133,7 +133,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadPrefs() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val model = prefs.getString("gemini_model", "auto") ?: "auto"
-        val thinking = prefs.getString("thinking_level", "LOW") ?: "LOW"
+        val thinking = prefs.getString("thinking_level", "MINIMAL") ?: "MINIMAL"
 
         etGeminiKey.setText(prefs.getString("gemini_key", ""))
         spinnerModel.setSelection(modelValues.indexOf(model).coerceAtLeast(0))

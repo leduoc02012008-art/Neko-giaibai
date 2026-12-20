@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.aistudyoverlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.2"
+        versionCode = 7
+        versionName = "3.4"
     }
 
     buildTypes {

@@ -85,8 +85,8 @@ class OverlayService : Service() {
     private var isMinimized = false
 
     private val channelId = "ai_study_overlay_channel"
-    private val modelCycle = listOf("auto", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
-    private val thinkingCycle = listOf("LOW", "MEDIUM", "HIGH")
+    private val modelCycle = listOf("auto", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+    private val thinkingCycle = listOf("MINIMAL", "LOW", "MEDIUM", "HIGH")
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -219,7 +219,7 @@ class OverlayService : Service() {
         val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, image.width, image.height)
         if (cropped != fullBitmap) fullBitmap.recycle()
 
-        val maxW = 1280
+        val maxW = 960
         val scaled = if (cropped.width > maxW) {
             val newH = (cropped.height.toFloat() * maxW / cropped.width).toInt()
             Bitmap.createScaledBitmap(cropped, maxW, newH, true).also {
@@ -230,7 +230,7 @@ class OverlayService : Service() {
         }
 
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 55, out)
         scaled.recycle()
         return out.toByteArray()
     }
@@ -264,7 +264,7 @@ class OverlayService : Service() {
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
         val text = if (hasScan) "Nút AI sẵn sàng (Quét ảnh + Hỏi AI)" else "Nút AI sẵn sàng (Hỏi AI)"
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI Study Overlay v3.2")
+            .setContentTitle("AI Study Overlay v3.3")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_help)
             .setContentIntent(pendingIntent)
@@ -474,7 +474,7 @@ class OverlayService : Service() {
     private fun updateChips() {
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
         val model = prefs.getString("gemini_model", "auto") ?: "auto"
-        val thinking = prefs.getString("thinking_level", "LOW") ?: "LOW"
+        val thinking = prefs.getString("thinking_level", "MINIMAL") ?: "MINIMAL"
 
         chipModel.text = when (model) {
             "auto" -> "Auto"
@@ -486,7 +486,8 @@ class OverlayService : Service() {
         chipThinking.text = when (thinking) {
             "HIGH" -> "Cao"
             "MEDIUM" -> "Vừa"
-            else -> "Thấp"
+            "LOW" -> "Thấp"
+            else -> "Tốc độ"
         }
     }
 
@@ -495,7 +496,7 @@ class OverlayService : Service() {
         return GeminiConfig(
             apiKey = prefs.getString("gemini_key", "") ?: "",
             model = prefs.getString("gemini_model", "auto") ?: "auto",
-            thinkingLevel = prefs.getString("thinking_level", "LOW") ?: "LOW"
+            thinkingLevel = prefs.getString("thinking_level", "MINIMAL") ?: "MINIMAL"
         )
     }
 
@@ -531,8 +532,8 @@ class OverlayService : Service() {
         // Start accepting the next fresh clean frame right after overlay hides
         mainHandler.postDelayed({
             isCapturingForScan = true
-            waitForFreshFrame(attemptsLeft = 10)
-        }, 140)
+            waitForFreshFrame(attemptsLeft = 12)
+        }, 90)
     }
 
     private fun waitForFreshFrame(attemptsLeft: Int) {
@@ -564,7 +565,7 @@ class OverlayService : Service() {
         } else {
             mainHandler.postDelayed({
                 waitForFreshFrame(attemptsLeft - 1)
-            }, 60)
+            }, 35)
         }
     }
 
