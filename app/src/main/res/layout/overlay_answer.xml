@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <!-- Compact animated loading pill -->
+    <TextView
+        android:id="@+id/loadingPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="#E61E293B"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp"
+        android:text="... 0s"
+        android:textColor="#E2E8F0"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:elevation="10dp"
+        android:visibility="gone" />
+
+    <!-- Separate answer box window -->
+    <LinearLayout
+        android:id="@+id/answerCard"
+        android:layout_width="290dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#F50F172A"
+        android:elevation="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/answerHeader"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="#1E293B"
+            android:paddingHorizontal="8dp">
+
+            <TextView
+                android:id="@+id/tvAnswerTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Đáp án"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:textColor="#CBD5E1"
+                android:singleLine="true" />
+
+            <TextView
+                android:id="@+id/btnResize"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:text="⤢"
+                android:textSize="14sp"
+                android:textColor="#E2E8F0" />
+
+            <TextView
+                android:id="@+id/btnMinimize"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:text="−"
+                android:textSize="16sp"
+                android:textColor="#E2E8F0"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnCloseAnswer"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:gravity="center"
+                android:text="×"
+                android:textSize="16sp"
+                android:textColor="#FCA5A5"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/answerScroll"
+            android:layout_width="match_parent"
+            android:layout_height="160dp"
+            android:padding="10dp">
+
+            <TextView
+                android:id="@+id/tvAnswer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textSize="13sp"
+                android:lineSpacingExtra="2dp"
+                android:textColor="#F8FAFC"
+                android:textIsSelectable="true" />
+        </ScrollView>
+    </LinearLayout>
+
+</LinearLayout>

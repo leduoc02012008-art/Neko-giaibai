@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="#E60F172A"
+    android:paddingHorizontal="6dp"
+    android:paddingVertical="5dp"
+    android:elevation="10dp">
+
+    <TextView
+        android:id="@+id/dragHandle"
+        android:layout_width="22dp"
+        android:layout_height="30dp"
+        android:gravity="center"
+        android:text="⋮⋮"
+        android:textSize="13sp"
+        android:textColor="#94A3B8"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/btnScanScreen"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:gravity="center"
+        android:text="Quét ảnh"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:textColor="#FFFFFF"
+        android:background="#059669"
+        android:paddingHorizontal="9dp"
+        android:layout_marginStart="2dp" />
+
+    <TextView
+        android:id="@+id/btnAskAi"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:gravity="center"
+        android:text="Hỏi AI"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:textColor="#FFFFFF"
+        android:background="#2563EB"
+        android:paddingHorizontal="9dp"
+        android:layout_marginStart="4dp" />
+
+    <TextView
+        android:id="@+id/chipModel"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:gravity="center"
+        android:text="Auto"
+        android:textSize="10sp"
+        android:textStyle="bold"
+        android:textColor="#BFDBFE"
+        android:background="#1E293B"
+        android:paddingHorizontal="7dp"
+        android:layout_marginStart="4dp" />
+
+    <TextView
+        android:id="@+id/chipThinking"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:gravity="center"
+        android:text="Thấp"
+        android:textSize="10sp"
+        android:textStyle="bold"
+        android:textColor="#FDE68A"
+        android:background="#1E293B"
+        android:paddingHorizontal="7dp"
+        android:layout_marginStart="4dp" />
+
+</LinearLayout>
