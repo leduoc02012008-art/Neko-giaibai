@@ -12,7 +12,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -24,19 +23,14 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import java.io.ByteArrayOutputStream
@@ -50,18 +44,16 @@ class OverlayService : Service() {
     private lateinit var params: WindowManager.LayoutParams
 
     private lateinit var bubbleView: TextView
-    private lateinit var panelView: LinearLayout
-    private lateinit var apiPanel: LinearLayout
-    private lateinit var webPanel: LinearLayout
-    private lateinit var webView: WebView
-
-    private lateinit var btnTabApi: Button
-    private lateinit var btnTabWeb: Button
+    private lateinit var toolbarView: LinearLayout
+    private lateinit var loadingPill: TextView
+    private lateinit var answerCard: LinearLayout
+    private lateinit var answerScroll: ScrollView
+    private lateinit var tvAnswerTitle: TextView
+    private lateinit var tvAnswer: TextView
     private lateinit var chipModel: TextView
     private lateinit var chipThinking: TextView
-    private lateinit var etQuestion: EditText
-    private lateinit var tvOverlayStatus: TextView
-    private lateinit var tvAnswer: TextView
+    private lateinit var btnResize: TextView
+    private lateinit var btnMinimize: TextView
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -75,11 +67,10 @@ class OverlayService : Service() {
 
     private var loadingRunnable: Runnable? = null
     private var loadingStartMs = 0L
+    private var isExpandedSize = false
+    private var isMinimized = false
 
     private val channelId = "ai_study_overlay_channel"
-    private val geminiUrl = "https://gemini.google.com"
-    private val chatGptUrl = "https://chatgpt.com"
-
     private val modelCycle = listOf("auto", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
     private val thinkingCycle = listOf("LOW", "MEDIUM", "HIGH")
 
@@ -152,7 +143,7 @@ class OverlayService : Service() {
                 mainHandler
             )
         } catch (e: Exception) {
-            tvAnswer.text = "Không khởi tạo được Quét màn hình: ${e.message}"
+            showAnswer("Lỗi khởi tạo", "Không khởi tạo được Quét ảnh: ${e.message}")
         }
     }
 
@@ -182,21 +173,17 @@ class OverlayService : Service() {
     private fun buildNotification(hasScan: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
-        val statusText = if (hasScan) {
-            "Chạm bong bóng AI để Quét ảnh hoặc Dán & Giải."
-        } else {
-            "Chạm bong bóng AI để Dán & Giải hoặc mở Web AI."
-        }
+        val text = if (hasScan) "Thanh AI nổi sẵn sàng (Quét ảnh + Dán & Giải)" else "Thanh AI nổi sẵn sàng (Dán & Giải)"
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI Study Overlay đang chạy")
-            .setContentText(statusText)
+            .setContentTitle("AI Study Overlay v3.0")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_help)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
     }
 
-    @SuppressLint("InflateParams", "SetJavaScriptEnabled", "ClickableViewAccessibility")
+    @SuppressLint("InflateParams", "ClickableViewAccessibility")
     private fun setupOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         overlayView = LayoutInflater.from(this).inflate(R.layout.overlay_layout, null)
@@ -216,76 +203,60 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 260
+            x = 16
+            y = 220
         }
 
         bubbleView = overlayView.findViewById(R.id.bubbleView)
-        panelView = overlayView.findViewById(R.id.panelView)
-        apiPanel = overlayView.findViewById(R.id.apiPanel)
-        webPanel = overlayView.findViewById(R.id.webPanel)
-        webView = overlayView.findViewById(R.id.webView)
-
-        val headerBar = overlayView.findViewById<LinearLayout>(R.id.headerBar)
-        btnTabApi = overlayView.findViewById(R.id.btnTabApi)
-        btnTabWeb = overlayView.findViewById(R.id.btnTabWeb)
-        val btnMinimize = overlayView.findViewById<TextView>(R.id.btnMinimize)
-        val btnClose = overlayView.findViewById<TextView>(R.id.btnClose)
-
-        val btnScanScreen = overlayView.findViewById<Button>(R.id.btnScanScreen)
-        val btnPasteSolve = overlayView.findViewById<Button>(R.id.btnPasteSolve)
-        val btnSolveText = overlayView.findViewById<Button>(R.id.btnSolveText)
-        chipModel = overlayView.findViewById(R.id.chipModel)
-        chipThinking = overlayView.findViewById(R.id.chipThinking)
-        etQuestion = overlayView.findViewById(R.id.etQuestion)
-        tvOverlayStatus = overlayView.findViewById(R.id.tvOverlayStatus)
+        toolbarView = overlayView.findViewById(R.id.toolbarView)
+        loadingPill = overlayView.findViewById(R.id.loadingPill)
+        answerCard = overlayView.findViewById(R.id.answerCard)
+        answerScroll = overlayView.findViewById(R.id.answerScroll)
+        tvAnswerTitle = overlayView.findViewById(R.id.tvAnswerTitle)
         tvAnswer = overlayView.findViewById(R.id.tvAnswer)
 
-        val btnGeminiWeb = overlayView.findViewById<Button>(R.id.btnGeminiWeb)
-        val btnChatGptWeb = overlayView.findViewById<Button>(R.id.btnChatGptWeb)
+        val dragHandle = overlayView.findViewById<TextView>(R.id.dragHandle)
+        val answerHeader = overlayView.findViewById<LinearLayout>(R.id.answerHeader)
+        val btnScanScreen = overlayView.findViewById<TextView>(R.id.btnScanScreen)
+        val btnPasteSolve = overlayView.findViewById<TextView>(R.id.btnPasteSolve)
+        val btnTuckBubble = overlayView.findViewById<TextView>(R.id.btnTuckBubble)
+        val btnCloseAnswer = overlayView.findViewById<TextView>(R.id.btnCloseAnswer)
+
+        chipModel = overlayView.findViewById(R.id.chipModel)
+        chipThinking = overlayView.findViewById(R.id.chipThinking)
+        btnResize = overlayView.findViewById(R.id.btnResize)
+        btnMinimize = overlayView.findViewById(R.id.btnMinimize)
 
         updateChips()
 
-        // Configure WebView for fallback Web tab
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            userAgentString = userAgentString.replace("; wv", "")
-        }
-        webView.webViewClient = WebViewClient()
-        webView.webChromeClient = WebChromeClient()
-        webView.loadUrl(geminiUrl)
+        // Make dragHandle and answerHeader smoothly draggable
+        attachDragListener(dragHandle)
+        attachDragListener(answerHeader)
 
-        // Bubble drag or tap
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-
+        // Bubble drag or tap to expand toolbar back
+        var bInitX = 0
+        var bInitY = 0
+        var bTouchX = 0f
+        var bTouchY = 0f
         bubbleView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
+                    bInitX = params.x
+                    bInitY = params.y
+                    bTouchX = event.rawX
+                    bTouchY = event.rawY
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    params.x = bInitX + (event.rawX - bTouchX).toInt()
+                    params.y = bInitY + (event.rawY - bTouchY).toInt()
                     windowManager.updateViewLayout(overlayView, params)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val dx = abs(event.rawX - initialTouchX)
-                    val dy = abs(event.rawY - initialTouchY)
-                    if (dx < 12 && dy < 12) {
-                        expandPanel()
+                    if (abs(event.rawX - bTouchX) < 12 && abs(event.rawY - bTouchY) < 12) {
+                        bubbleView.visibility = View.GONE
+                        toolbarView.visibility = View.VISIBLE
                     }
                     true
                 }
@@ -293,36 +264,10 @@ class OverlayService : Service() {
             }
         }
 
-        // Header bar drag
-        headerBar.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(overlayView, params)
-                    true
-                }
-                else -> false
-            }
-        }
-
-        btnTabApi.setOnClickListener { switchTab(showApi = true) }
-        btnTabWeb.setOnClickListener { switchTab(showApi = false) }
-        btnMinimize.setOnClickListener { collapseToBubble() }
-        btnClose.setOnClickListener { stopSelf() }
-
-        btnGeminiWeb.setOnClickListener {
-            if (webView.url?.contains("gemini.google.com") != true) webView.loadUrl(geminiUrl)
-        }
-        btnChatGptWeb.setOnClickListener {
-            if (webView.url?.contains("chatgpt.com") != true) webView.loadUrl(chatGptUrl)
+        btnTuckBubble.setOnClickListener {
+            toolbarView.visibility = View.GONE
+            answerCard.visibility = View.GONE
+            bubbleView.visibility = View.VISIBLE
         }
 
         chipModel.setOnClickListener {
@@ -341,36 +286,68 @@ class OverlayService : Service() {
             updateChips()
         }
 
+        btnResize.setOnClickListener {
+            isExpandedSize = !isExpandedSize
+            val heightDp = if (isExpandedSize) 320 else 170
+            val widthDp = if (isExpandedSize) 336 else 300
+            answerScroll.layoutParams = answerScroll.layoutParams.apply {
+                height = dp(heightDp)
+            }
+            answerCard.layoutParams = answerCard.layoutParams.apply {
+                width = dp(widthDp)
+            }
+            btnResize.text = if (isExpandedSize) "⤡" else "⤢"
+        }
+
+        btnMinimize.setOnClickListener {
+            isMinimized = !isMinimized
+            answerScroll.visibility = if (isMinimized) View.GONE else View.VISIBLE
+            btnMinimize.text = if (isMinimized) "+" else "−"
+        }
+
+        btnCloseAnswer.setOnClickListener {
+            answerCard.visibility = View.GONE
+        }
+
         btnScanScreen.setOnClickListener { captureAndSolveScreen() }
 
         btnPasteSolve.setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
             if (clipText.isEmpty()) {
-                tvAnswer.text = "Bộ nhớ tạm đang trống. Hãy sao chép câu hỏi trước rồi bấm 'Dán & Giải'."
+                showAnswer("Trống", "Bộ nhớ tạm đang trống. Copy câu hỏi trước rồi bấm 'Dán & Giải'.")
                 return@setOnClickListener
             }
-            etQuestion.setText(clipText)
             solveTextQuestion(clipText)
-        }
-
-        btnSolveText.setOnClickListener {
-            val q = etQuestion.text.toString().trim()
-            if (q.isEmpty()) {
-                tvAnswer.text = "Hãy nhập hoặc dán câu hỏi trước."
-                return@setOnClickListener
-            }
-            solveTextQuestion(q)
         }
 
         windowManager.addView(overlayView, params)
     }
 
-    private fun switchTab(showApi: Boolean) {
-        apiPanel.visibility = if (showApi) View.VISIBLE else View.GONE
-        webPanel.visibility = if (showApi) View.GONE else View.VISIBLE
-        btnTabApi.setBackgroundColor(Color.parseColor(if (showApi) "#1D4ED8" else "#3B82F6"))
-        btnTabWeb.setBackgroundColor(Color.parseColor(if (showApi) "#3B82F6" else "#1D4ED8"))
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragListener(target: View) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        target.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = params.x
+                    initY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = initX + (event.rawX - touchX).toInt()
+                    params.y = initY + (event.rawY - touchY).toInt()
+                    windowManager.updateViewLayout(overlayView, params)
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun updateChips() {
@@ -378,20 +355,18 @@ class OverlayService : Service() {
         val model = prefs.getString("gemini_model", "auto") ?: "auto"
         val thinking = prefs.getString("thinking_level", "LOW") ?: "LOW"
 
-        val modelShort = when (model) {
+        chipModel.text = when (model) {
             "auto" -> "Auto"
             "gemini-3.8-flash" -> "3.8"
             "gemini-3.6-flash" -> "3.6"
             "gemini-3.5-flash-lite" -> "3.5L"
             else -> model
         }
-        val thinkShort = when (thinking) {
+        chipThinking.text = when (thinking) {
             "HIGH" -> "Cao"
             "MEDIUM" -> "Vừa"
             else -> "Thấp"
         }
-        chipModel.text = "Model: $modelShort"
-        chipThinking.text = "Suy luận: $thinkShort"
     }
 
     private fun readConfig(): ApiConfig {
@@ -409,18 +384,13 @@ class OverlayService : Service() {
 
     private fun solveTextQuestion(question: String) {
         val cfg = readConfig()
-        startLoading("Đang giải")
+        startLoadingPill()
         executor.execute {
             val result = ApiClient.askText(question, cfg)
             mainHandler.post {
-                stopLoading()
-                if (result.ok) {
-                    showStatusDone("Xong (${result.usedLabel})")
-                    tvAnswer.text = result.text
-                } else {
-                    showStatusDone("Lỗi")
-                    tvAnswer.text = result.text
-                }
+                stopLoadingPill()
+                val title = if (result.ok) "Đáp án (${result.usedLabel})" else "Lỗi"
+                showAnswer(title, result.text)
             }
         }
     }
@@ -428,11 +398,14 @@ class OverlayService : Service() {
     private fun captureAndSolveScreen() {
         val reader = imageReader
         if (mediaProjection == null || reader == null) {
-            tvAnswer.text = "Chưa bật quyền Quét màn hình. Mở app AI Study Overlay và bấm nút '2. Bật bong bóng AI (có Quét ảnh)'."
+            showAnswer(
+                "Cần quyền",
+                "Mở app AI Study Overlay → bấm '2. Bật bong bóng AI (có Quét ảnh)' để cấp quyền chụp màn hình."
+            )
             return
         }
 
-        // Temporarily hide overlay so it doesn't cover the question during capture
+        // Briefly hide overlay for ~220ms so buttons/card don't cover the question
         overlayView.visibility = View.INVISIBLE
         mainHandler.postDelayed({
             var jpegBytes: ByteArray? = null
@@ -468,11 +441,11 @@ class OverlayService : Service() {
                     }
 
                     val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
                     jpegBytes = out.toByteArray()
                     scaled.recycle()
                 } else {
-                    captureErr = "Không lấy được khung hình. Hãy thử bấm 'Quét ảnh' lại sau 1 giây."
+                    captureErr = "Không lấy được khung hình. Hãy bấm 'Quét ảnh' lại."
                 }
             } catch (e: Exception) {
                 captureErr = "Lỗi chụp màn hình: ${e.message}"
@@ -481,79 +454,70 @@ class OverlayService : Service() {
             }
 
             if (jpegBytes == null) {
-                tvAnswer.text = captureErr ?: "Không chụp được màn hình."
+                showAnswer("Lỗi chụp", captureErr ?: "Không chụp được màn hình.")
                 return@postDelayed
             }
 
             val cfg = readConfig()
-            startLoading("Đang quét ảnh")
+            startLoadingPill()
             executor.execute {
                 val result = ApiClient.askImage(jpegBytes, cfg)
                 mainHandler.post {
-                    stopLoading()
-                    if (result.ok) {
-                        showStatusDone("Xong (${result.usedLabel})")
-                        tvAnswer.text = result.text
-                    } else {
-                        showStatusDone("Lỗi")
-                        tvAnswer.text = result.text
-                    }
+                    stopLoadingPill()
+                    val title = if (result.ok) "Đáp án (${result.usedLabel})" else "Lỗi"
+                    showAnswer(title, result.text)
                 }
             }
-        }, 240)
+        }, 220)
     }
 
-    private fun startLoading(prefix: String) {
-        stopLoading()
+    private fun startLoadingPill() {
+        stopLoadingPill()
         loadingStartMs = System.currentTimeMillis()
-        tvOverlayStatus.visibility = View.VISIBLE
+        answerCard.visibility = View.GONE
+        loadingPill.visibility = View.VISIBLE
         val r = object : Runnable {
             override fun run() {
                 val sec = ((System.currentTimeMillis() - loadingStartMs) / 1000).toInt()
                 val dots = ".".repeat((sec % 3) + 1)
-                tvOverlayStatus.text = "$prefix$dots (${sec}s)"
-                mainHandler.postDelayed(this, 500)
+                loadingPill.text = "$dots ${sec}s"
+                mainHandler.postDelayed(this, 450)
             }
         }
         loadingRunnable = r
         mainHandler.post(r)
     }
 
-    private fun stopLoading() {
+    private fun stopLoadingPill() {
         loadingRunnable?.let { mainHandler.removeCallbacks(it) }
         loadingRunnable = null
+        loadingPill.visibility = View.GONE
     }
 
-    private fun showStatusDone(msg: String) {
-        tvOverlayStatus.visibility = View.VISIBLE
-        tvOverlayStatus.text = msg
+    private fun showAnswer(title: String, body: String) {
+        tvAnswerTitle.text = title
+        tvAnswer.text = body
+        isMinimized = false
+        answerScroll.visibility = View.VISIBLE
+        btnMinimize.text = "−"
+        answerCard.visibility = View.VISIBLE
     }
 
-    private fun expandPanel() {
-        updateChips()
-        bubbleView.visibility = View.GONE
-        panelView.visibility = View.VISIBLE
-        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        windowManager.updateViewLayout(overlayView, params)
-    }
-
-    private fun collapseToBubble() {
-        panelView.visibility = View.GONE
-        bubbleView.visibility = View.VISIBLE
-        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        windowManager.updateViewLayout(overlayView, params)
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        stopLoading()
+        stopLoadingPill()
         releaseMediaProjection()
         executor.shutdownNow()
         if (::overlayView.isInitialized && overlayView.isAttachedToWindow) {
             windowManager.removeView(overlayView)
-        }
-        if (::webView.isInitialized) {
-            webView.destroy()
         }
     }
 
