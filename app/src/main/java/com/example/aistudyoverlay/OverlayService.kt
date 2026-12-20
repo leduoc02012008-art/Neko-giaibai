@@ -7,7 +7,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -15,11 +14,13 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
@@ -41,7 +42,7 @@ class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
 
-    // Two independent overlay windows so taps outside always pass straight through to underlying apps
+    // Two independent overlay windows: compact pills on right edge + separate answer box
     private lateinit var toolbarView: View
     private lateinit var toolbarParams: WindowManager.LayoutParams
 
@@ -51,6 +52,8 @@ class OverlayService : Service() {
 
     private lateinit var chipModel: TextView
     private lateinit var chipThinking: TextView
+    private lateinit var btnScanScreen: TextView
+    private lateinit var btnAskAi: TextView
 
     private lateinit var loadingPill: TextView
     private lateinit var answerCard: LinearLayout
@@ -63,9 +66,18 @@ class OverlayService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
 
+    // Dedicated background thread & lock for race-free ImageReader capture
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private val captureLock = Any()
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
+    @Volatile
+    private var isCapturingForScan = false
+    @Volatile
+    private var latestCleanJpeg: ByteArray? = null
 
     private var loadingRunnable: Runnable? = null
     private var loadingStartMs = 0L
@@ -81,10 +93,27 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        val ct = HandlerThread("OverlayCaptureThread").apply { start() }
+        captureThread = ct
+        captureHandler = Handler(ct.looper)
         setupWindows()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Handle clipboard result coming back from transparent ClipboardActivity
+        if (intent?.action == ACTION_SOLVE_CLIPBOARD) {
+            val text = intent.getStringExtra(EXTRA_CLIPBOARD_TEXT)?.trim() ?: ""
+            if (text.isEmpty()) {
+                showAnswer(
+                    "Chưa copy câu hỏi",
+                    "Hãy bôi đen câu hỏi → bấm 'Sao chép' rồi chạm 'Hỏi AI' (hoặc bấm 'Quét ảnh' để giải luôn)."
+                )
+            } else {
+                solveTextQuestion(text)
+            }
+            return START_NOT_STICKY
+        }
+
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -114,45 +143,103 @@ class OverlayService : Service() {
     }
 
     private fun initMediaProjection(resultCode: Int, data: Intent) {
-        try {
-            releaseMediaProjection()
-            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val projection = mpm.getMediaProjection(resultCode, data) ?: return
-            mediaProjection = projection
+        synchronized(captureLock) {
+            try {
+                releaseMediaProjectionLocked()
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val projection = mpm.getMediaProjection(resultCode, data) ?: return
+                mediaProjection = projection
 
-            projection.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    releaseMediaProjection()
+                projection.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        synchronized(captureLock) {
+                            releaseMediaProjectionLocked()
+                        }
+                    }
+                }, mainHandler)
+
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealMetrics(metrics)
+                val w = metrics.widthPixels
+                val h = metrics.heightPixels
+                val density = metrics.densityDpi
+
+                val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+                reader.setOnImageAvailableListener({ r ->
+                    // Safe single-threaded frame consumer: NEVER double-closes Image
+                    var img: Image? = null
+                    try {
+                        img = r.acquireLatestImage()
+                        if (img != null && isCapturingForScan) {
+                            latestCleanJpeg = encodeImageToJpeg(img)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        try {
+                            img?.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }, captureHandler)
+
+                imageReader = reader
+                virtualDisplay = projection.createVirtualDisplay(
+                    "AIStudyOverlayCapture",
+                    w,
+                    h,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    captureHandler
+                )
+            } catch (e: Exception) {
+                mainHandler.post {
+                    showAnswer("Lỗi khởi tạo", "Không bật được Quét ảnh: ${e.message}")
                 }
-            }, mainHandler)
-
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            val w = metrics.widthPixels
-            val h = metrics.heightPixels
-            val density = metrics.densityDpi
-
-            imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-            virtualDisplay = projection.createVirtualDisplay(
-                "AIStudyOverlayCapture",
-                w,
-                h,
-                density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader?.surface,
-                null,
-                mainHandler
-            )
-        } catch (e: Exception) {
-            showAnswer("Lỗi khởi tạo", "Không bật được Quét ảnh: ${e.message}")
+            }
         }
     }
 
-    private fun releaseMediaProjection() {
+    private fun encodeImageToJpeg(image: Image): ByteArray? {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * image.width
+
+        val fullBitmap = Bitmap.createBitmap(
+            image.width + rowPadding / pixelStride,
+            image.height,
+            Bitmap.Config.ARGB_8888
+        )
+        fullBitmap.copyPixelsFromBuffer(buffer)
+
+        val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, image.width, image.height)
+        if (cropped != fullBitmap) fullBitmap.recycle()
+
+        val maxW = 1280
+        val scaled = if (cropped.width > maxW) {
+            val newH = (cropped.height.toFloat() * maxW / cropped.width).toInt()
+            Bitmap.createScaledBitmap(cropped, maxW, newH, true).also {
+                if (it != cropped) cropped.recycle()
+            }
+        } else {
+            cropped
+        }
+
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        scaled.recycle()
+        return out.toByteArray()
+    }
+
+    private fun releaseMediaProjectionLocked() {
         try {
             virtualDisplay?.release()
             virtualDisplay = null
+            imageReader?.setOnImageAvailableListener(null, null)
             imageReader?.close()
             imageReader = null
             mediaProjection?.stop()
@@ -175,9 +262,9 @@ class OverlayService : Service() {
     private fun buildNotification(hasScan: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
-        val text = if (hasScan) "Thanh AI sẵn sàng (Quét ảnh + Hỏi AI)" else "Thanh AI sẵn sàng (Hỏi AI)"
+        val text = if (hasScan) "Nút AI sẵn sàng (Quét ảnh + Hỏi AI)" else "Nút AI sẵn sàng (Hỏi AI)"
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI Study Overlay v3.1")
+            .setContentTitle("AI Study Overlay v3.2")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_help)
             .setContentIntent(pendingIntent)
@@ -196,12 +283,11 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // FLAG_NOT_FOCUSABLE + FLAG_NOT_TOUCH_MODAL guarantees full touch/scroll/back interaction behind overlay
         val touchThroughFlags =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 
-        // 1) Compact Toolbar Window
+        // 1) Compact vertical pills on the right edge (identical to extension v3.7/v3.8)
         toolbarView = LayoutInflater.from(this).inflate(R.layout.overlay_toolbar, null)
         toolbarParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -210,21 +296,20 @@ class OverlayService : Service() {
             touchThroughFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 16
-            y = 180
+            gravity = Gravity.BOTTOM or Gravity.END
+            x = dp(10)
+            y = dp(130)
         }
 
-        val dragHandle = toolbarView.findViewById<TextView>(R.id.dragHandle)
-        val btnScanScreen = toolbarView.findViewById<TextView>(R.id.btnScanScreen)
-        val btnAskAi = toolbarView.findViewById<TextView>(R.id.btnAskAi)
         chipModel = toolbarView.findViewById(R.id.chipModel)
         chipThinking = toolbarView.findViewById(R.id.chipThinking)
+        btnScanScreen = toolbarView.findViewById(R.id.btnScanScreen)
+        btnAskAi = toolbarView.findViewById(R.id.btnAskAi)
 
-        attachDragListener(dragHandle, toolbarView, toolbarParams)
         updateChips()
 
-        chipModel.setOnClickListener {
+        // Every pill supports both TAP (action) and DRAG (move stack vertically/horizontally)
+        attachTapAndDrag(chipModel) {
             val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
             val current = prefs.getString("gemini_model", "auto") ?: "auto"
             val next = modelCycle[(modelCycle.indexOf(current) + 1) % modelCycle.size]
@@ -232,7 +317,7 @@ class OverlayService : Service() {
             updateChips()
         }
 
-        chipThinking.setOnClickListener {
+        attachTapAndDrag(chipThinking) {
             val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
             val current = prefs.getString("thinking_level", "LOW") ?: "LOW"
             val next = thinkingCycle[(thinkingCycle.indexOf(current) + 1) % thinkingCycle.size]
@@ -240,21 +325,21 @@ class OverlayService : Service() {
             updateChips()
         }
 
-        btnScanScreen.setOnClickListener { captureAndSolveScreen() }
+        attachTapAndDrag(btnScanScreen) {
+            captureAndSolveScreen()
+        }
 
-        btnAskAi.setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
-            if (clipText.isEmpty()) {
-                showAnswer("Bộ nhớ tạm trống", "Hãy sao chép câu hỏi trước rồi bấm 'Hỏi AI', hoặc dùng 'Quét ảnh'.")
-                return@setOnClickListener
+        attachTapAndDrag(btnAskAi) {
+            // Use transparent ClipboardActivity so Android 10-15 allows reading clipboard cleanly
+            val intent = Intent(this, ClipboardActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
-            solveTextQuestion(clipText)
+            startActivity(intent)
         }
 
         windowManager.addView(toolbarView, toolbarParams)
 
-        // 2) Separate Answer/Loading Window (only attached when actually needed)
+        // 2) Separate Answer/Loading Window
         answerView = LayoutInflater.from(this).inflate(R.layout.overlay_answer, null)
         answerParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -264,8 +349,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 16
-            y = 240
+            x = dp(16)
+            y = dp(90)
         }
 
         loadingPill = answerView.findViewById(R.id.loadingPill)
@@ -278,7 +363,7 @@ class OverlayService : Service() {
         val answerHeader = answerView.findViewById<LinearLayout>(R.id.answerHeader)
         val btnCloseAnswer = answerView.findViewById<TextView>(R.id.btnCloseAnswer)
 
-        attachDragListener(answerHeader, answerView, answerParams)
+        attachHeaderDrag(answerHeader, answerView, answerParams)
 
         btnResize.setOnClickListener {
             isExpandedSize = !isExpandedSize
@@ -302,30 +387,46 @@ class OverlayService : Service() {
         }
     }
 
-    private fun attachAnswerWindowNearToolbar() {
-        if (!answerAttached) {
-            answerParams.x = toolbarParams.x
-            answerParams.y = toolbarParams.y + dp(46)
-            windowManager.addView(answerView, answerParams)
-            answerAttached = true
-        }
-    }
-
-    private fun detachAnswerWindow() {
-        stopLoadingTimer()
-        if (answerAttached) {
-            try {
-                windowManager.removeView(answerView)
-            } catch (_: Exception) {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachTapAndDrag(target: View, onTap: () -> Unit) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+        target.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = toolbarParams.x
+                    initY = toolbarParams.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    if (moved) {
+                        // Gravity is BOTTOM|END, so moving left increases x and moving up increases y
+                        toolbarParams.x = (initX - dx).toInt().coerceAtLeast(0)
+                        toolbarParams.y = (initY - dy).toInt().coerceAtLeast(0)
+                        windowManager.updateViewLayout(toolbarView, toolbarParams)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) onTap()
+                    true
+                }
+                else -> false
             }
-            answerAttached = false
         }
-        loadingPill.visibility = View.GONE
-        answerCard.visibility = View.GONE
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDragListener(target: View, windowView: View, lp: WindowManager.LayoutParams) {
+    private fun attachHeaderDrag(target: View, windowView: View, lp: WindowManager.LayoutParams) {
         var initX = 0
         var initY = 0
         var touchX = 0f
@@ -345,13 +446,29 @@ class OverlayService : Service() {
                     windowManager.updateViewLayout(windowView, lp)
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    val moved = abs(event.rawX - touchX) > 6 || abs(event.rawY - touchY) > 6
-                    moved
-                }
                 else -> false
             }
         }
+    }
+
+    private fun attachAnswerWindow() {
+        if (!answerAttached) {
+            windowManager.addView(answerView, answerParams)
+            answerAttached = true
+        }
+    }
+
+    private fun detachAnswerWindow() {
+        stopLoadingTimer()
+        if (answerAttached) {
+            try {
+                windowManager.removeView(answerView)
+            } catch (_: Exception) {
+            }
+            answerAttached = false
+        }
+        loadingPill.visibility = View.GONE
+        answerCard.visibility = View.GONE
     }
 
     private fun updateChips() {
@@ -395,92 +512,65 @@ class OverlayService : Service() {
     }
 
     private fun captureAndSolveScreen() {
-        val reader = imageReader
-        if (mediaProjection == null || reader == null) {
+        if (mediaProjection == null || imageReader == null) {
             showAnswer(
                 "Cần quyền Quét ảnh",
                 "Mở app AI Study Overlay → bấm '2. Bật thanh AI (có Quét ảnh)' để cấp quyền chụp màn hình."
             )
             return
         }
+        if (isCapturingForScan) return
 
-        // Hide BOTH overlay windows completely so captured screenshot has ZERO buttons covering text
+        // Hide BOTH overlay windows completely so the captured screen is 100% clean underneath
+        latestCleanJpeg = null
         toolbarView.visibility = View.INVISIBLE
         if (answerAttached) {
             answerView.visibility = View.INVISIBLE
         }
 
+        // Start accepting the next fresh clean frame right after overlay hides
         mainHandler.postDelayed({
-            var jpegBytes: ByteArray? = null
-            var captureErr: String? = null
-            try {
-                // Flush stale frame if any, then grab latest clean frame
-                val image = reader.acquireLatestImage()
-                if (image != null) {
-                    val plane = image.planes[0]
-                    val buffer = plane.buffer
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * image.width
+            isCapturingForScan = true
+            waitForFreshFrame(attemptsLeft = 10)
+        }, 140)
+    }
 
-                    val fullBitmap = Bitmap.createBitmap(
-                        image.width + rowPadding / pixelStride,
-                        image.height,
-                        Bitmap.Config.ARGB_8888
-                    )
-                    fullBitmap.copyPixelsFromBuffer(buffer)
-                    image.close()
-
-                    val cropped = Bitmap.createBitmap(fullBitmap, 0, 0, image.width, image.height)
-                    if (cropped != fullBitmap) fullBitmap.recycle()
-
-                    val maxW = 1280
-                    val scaled = if (cropped.width > maxW) {
-                        val newH = (cropped.height.toFloat() * maxW / cropped.width).toInt()
-                        Bitmap.createScaledBitmap(cropped, maxW, newH, true).also {
-                            if (it != cropped) cropped.recycle()
-                        }
-                    } else {
-                        cropped
-                    }
-
-                    val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
-                    jpegBytes = out.toByteArray()
-                    scaled.recycle()
-                } else {
-                    captureErr = "Không lấy được khung hình. Hãy bấm 'Quét ảnh' lại."
-                }
-            } catch (e: Exception) {
-                captureErr = "Lỗi chụp màn hình: ${e.message}"
-            } finally {
-                // Restore toolbar immediately while thinking (buttons stay visible!)
-                toolbarView.visibility = View.VISIBLE
-                if (answerAttached) {
-                    answerView.visibility = View.VISIBLE
-                }
+    private fun waitForFreshFrame(attemptsLeft: Int) {
+        val captured = latestCleanJpeg
+        if (captured != null || attemptsLeft <= 0) {
+            isCapturingForScan = false
+            toolbarView.visibility = View.VISIBLE
+            if (answerAttached) {
+                answerView.visibility = View.VISIBLE
             }
 
-            if (jpegBytes == null) {
-                showAnswer("Lỗi chụp", captureErr ?: "Không chụp được màn hình.")
-                return@postDelayed
+            if (captured == null) {
+                showAnswer(
+                    "Lỗi chụp",
+                    "Chưa nhận được khung hình mới. Hãy cuộn nhẹ màn hình rồi bấm 'Quét ảnh' lại."
+                )
+                return
             }
 
             val cfg = readConfig()
             showLoadingPill()
             executor.execute {
-                val result = ApiClient.askImage(jpegBytes, cfg)
+                val result = ApiClient.askImage(captured, cfg)
                 mainHandler.post {
                     val title = if (result.ok) "Đáp án (${result.usedLabel})" else "Lỗi"
                     showAnswer(title, result.text)
                 }
             }
-        }, 260)
+        } else {
+            mainHandler.postDelayed({
+                waitForFreshFrame(attemptsLeft - 1)
+            }, 60)
+        }
     }
 
     private fun showLoadingPill() {
         stopLoadingTimer()
-        attachAnswerWindowNearToolbar()
+        attachAnswerWindow()
         answerCard.visibility = View.GONE
         loadingPill.visibility = View.VISIBLE
         loadingStartMs = System.currentTimeMillis()
@@ -504,7 +594,7 @@ class OverlayService : Service() {
 
     private fun showAnswer(title: String, body: String) {
         stopLoadingTimer()
-        attachAnswerWindowNearToolbar()
+        attachAnswerWindow()
         loadingPill.visibility = View.GONE
         tvAnswerTitle.text = title
         tvAnswer.text = body
@@ -525,7 +615,10 @@ class OverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         detachAnswerWindow()
-        releaseMediaProjection()
+        synchronized(captureLock) {
+            releaseMediaProjectionLocked()
+        }
+        captureThread?.quitSafely()
         executor.shutdownNow()
         if (::toolbarView.isInitialized && toolbarView.isAttachedToWindow) {
             windowManager.removeView(toolbarView)
@@ -535,5 +628,7 @@ class OverlayService : Service() {
     companion object {
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val ACTION_SOLVE_CLIPBOARD = "com.example.aistudyoverlay.ACTION_SOLVE_CLIPBOARD"
+        const val EXTRA_CLIPBOARD_TEXT = "extra_clipboard_text"
     }
 }

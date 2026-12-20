@@ -24,6 +24,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Tiny transparent helper activity to read clipboard reliably on Android 10-15 -->
+        <activity
+            android:name=".ClipboardActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".OverlayService"
             android:enabled="true"
@@ -31,7 +40,7 @@
             android:foregroundServiceType="specialUse|mediaProjection">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Visible floating study assistant bubble" />
+                android:value="Visible floating study assistant pills" />
         </service>
 
     </application>
